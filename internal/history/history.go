@@ -61,12 +61,23 @@ const MaxEntries = 20
 // Key is the entry's key as written, empty for an entry without one (an empty
 // key is never valid). undo reverts exactly the occurrences it names, read
 // with Parser, whatever the config says by then.
+//
+// Occurrences and Of say which occurrences of New the bump wrote, for a file
+// that already held New somewhere the bump did not touch, where the version
+// alone no longer tells the two apart. Of is how many of them undo would find
+// in the file as the bump left it, and Occurrences the 1-based positions among
+// those, in byte order, of the ones the bump wrote. They count occurrences
+// rather than bytes so that an edit elsewhere in the file does not move them.
+// Both are empty when the bump wrote every one, which is nearly always, and in
+// entries from before they were recorded.
 type Change struct {
-	Path   string `toml:"path"`
-	Old    string `toml:"old"`
-	New    string `toml:"new"`
-	Parser string `toml:"parser,omitempty"`
-	Key    string `toml:"key,omitempty"`
+	Path        string `toml:"path"`
+	Old         string `toml:"old"`
+	New         string `toml:"new"`
+	Parser      string `toml:"parser,omitempty"`
+	Key         string `toml:"key,omitempty"`
+	Occurrences []int  `toml:"occurrences,omitempty"`
+	Of          int    `toml:"of,omitzero"`
 }
 
 // The values Entry.Status takes.

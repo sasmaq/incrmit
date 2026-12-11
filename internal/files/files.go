@@ -160,9 +160,24 @@ func Matches(data []byte, cands []Candidate, repls []Replacement) []int {
 	return counts
 }
 
+// Places returns where each of repls would rewrite data, in repls' order: from
+// holds the start offsets of the candidates it takes, and to those of the
+// tokens it puts in their place, in the rewritten file. Both are in byte order.
+// It matches exactly as SetKnownVersions does, all of repls at once, so a
+// candidate two of them could take is listed only for the one that does.
+func Places(data []byte, cands []Candidate, repls []Replacement) (from, to [][]int) {
+	_, _, done := setKnownVersions(data, cands, repls)
+	from, to = make([][]int, len(repls)), make([][]int, len(repls))
+	for _, r := range done {
+		from[r.repl] = append(from[r.repl], r.from)
+		to[r.repl] = append(to[r.repl], r.to)
+	}
+	return from, to
+}
+
 // setKnownVersions is SetKnownVersions, counting the rewrites of each
 // replacement apart, in repls' order, and also returning each rewrite it
-// made, for the check Rewrite makes afterwards.
+// made, for Places and the check Rewrite makes afterwards.
 func setKnownVersions(data []byte, cands []Candidate, repls []Replacement) ([]byte, []int, []rewrite) {
 	counts := make([]int, len(repls))
 
@@ -201,10 +216,10 @@ func setKnownVersions(data []byte, cands []Candidate, repls []Replacement) ([]by
 				continue
 			}
 			b.Write(data[prev:start])
+			done = append(done, rewrite{key: c.Key, old: string(data[start:matchEnd]), new: r.New.String(), repl: i, from: start, to: b.Len()})
 			b.WriteString(r.New.String())
 			prev = matchEnd
 			counts[i]++
-			done = append(done, rewrite{key: c.Key, old: string(data[start:matchEnd]), new: r.New.String()})
 			break
 		}
 	}

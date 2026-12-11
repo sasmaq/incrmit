@@ -316,6 +316,26 @@ func TestSetKnownVersionsKeyed(t *testing.T) {
 	}
 }
 
+// Places lists each candidate under the one replacement that takes it, with
+// where it starts before and after, so offsets past a token of another length
+// shift. The pin that names a suffix takes the occurrence carrying it, as in
+// SetKnownVersions, and a keyed one only what it claims.
+func TestPlaces(t *testing.T) {
+	data := []byte("1.9.0 app-1.9.0-rc.1.zip 1.9.0 2.0.0\n")
+	repls := []Replacement{
+		{Old: mustVersion("1.9.0"), New: mustVersion("1.10.0")},
+		{Old: mustVersion("1.9.0-rc.1"), New: mustVersion("1.10.0")},
+		{Old: mustVersion("2.0.0"), New: mustVersion("2.1.0"), Keyed: true},
+	}
+	from, to := Places(data, TextCandidates(data), repls)
+	if want := [][]int{{0, 25}, {10}, nil}; !slices.EqualFunc(from, want, slices.Equal[[]int]) {
+		t.Errorf("from = %v, want %v", from, want)
+	}
+	if want := [][]int{{0, 22}, {11}, nil}; !slices.EqualFunc(to, want, slices.Equal[[]int]) {
+		t.Errorf("to = %v, want %v", to, want)
+	}
+}
+
 func mustPath(t *testing.T, s string) KeyPath {
 	t.Helper()
 	p, err := ParsePath(s)

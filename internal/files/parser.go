@@ -325,11 +325,15 @@ func Rewrite(p Parser, data []byte, cands []Candidate, repls []Replacement) ([]b
 	return out, counts, nil
 }
 
-// rewrite is one candidate a rewrite replaced: its key, the token it held,
-// and the token written in its place.
+// rewrite is one candidate a rewrite replaced: its key, the token it held, the
+// token written in its place, the index of the replacement that asked for it,
+// and where the old token starts in the file read and the new one in the file
+// written.
 type rewrite struct {
 	key      KeyPath
 	old, new string
+	repl     int
+	from, to int
 }
 
 // leaf is one value of a decoded document, flattened to its path: a scalar,

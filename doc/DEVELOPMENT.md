@@ -245,7 +245,7 @@ nothing is there or the file is empty (only whitespace), which yield no
 patterns, and when the file is an incrmit config: TOML that sets at least one
 key and no key the `Config` and `FileEntry` structs do not declare, checked with
 the decoder's `MetaData.Undecoded`. The struct fields are the list of known
-keys, so a new table (Milestone 43's `[git]`) extends it by being declared.
+keys, so a new table (Milestone 44's `[git]`) extends it by being declared.
 Anything else is a `*config.NotConfigError` whose `Reason` says why (`line 3 is
 not TOML`, `it sets "project", which incrmit does not use`, `it sets nothing,
 but is not empty`, `it is not a regular file`), and `discover` refuses. Before
@@ -303,6 +303,15 @@ landed (see [section 8.7](#87-crash-safety-all-or-nothing-across-files)).
   the recorded parser cannot read refuses the undo. A journal is not trusted
   input, but a key only narrows what a change reverts, among files and
   versions the config already lists.
+- **Occurrences:** a change in a file that already held the new version
+  records which occurrences of it the bump wrote, `occurrences = [1]` with
+  `of = 2` for the first of two, since neither the version nor a text key tells
+  them from the ones that were there first (see
+  [section 8.8](#88-keeping-track-of-what-a-bump-wrote)). Both are left out
+  when the bump wrote every occurrence, which is nearly always, so an ordinary
+  journal reads as it did before. An older `incrmit` ignores them and reverts
+  every occurrence, as it always has. Positions that could name nothing (out
+  of order, repeated, or past `of`) refuse the undo.
 - **Status:** `pending` marks an entry whose changes a run was writing when it
   stopped (or is writing now), so each file may hold either side of its
   change; `complete` marks a bump that wrote them all. An undo marks the entry
@@ -324,6 +333,8 @@ type Change struct {
     New  string `toml:"new"`  // version token after the bump
     Parser string `toml:"parser,omitempty"` // "json", "toml", "yaml", or "text"; "" is text
     Key  string `toml:"key,omitempty"`  // the entry's key as written; "" for none
+    Occurrences []int `toml:"occurrences,omitempty"` // positions the bump wrote, from 1
+    Of   int    `toml:"of,omitzero"`    // among this many occurrences of New
 }
 
 type Entry struct {
@@ -697,6 +708,10 @@ list every flag without duplicating the flag text.
    through `config.Marshal`, so the `[[files]]` entries and `ignore` list
    survive but user-authored comments and formatting do not. The output is
    deterministic: the same config bumped twice produces byte-identical layout.
+   Before that, also only in config mode, check each file as the bump will
+   leave it (`planReversal`): entries no later run could tell apart fail the
+   bump here with exit `1`, `--dry-run` included (see
+   [section 8.8](#88-keeping-track-of-what-a-bump-wrote)).
 7. If `--dry-run`, print `old -> new` for each entry, after its path and key
    (`package.json version: 1.2.3 -> 1.2.4`), and exit (no writes).
 8. In config mode, push a history entry (each file's path as the config lists
@@ -889,14 +904,17 @@ directory.
    (`new -> old`) replacement in a single pass (`files.Rewrite`), so
    overlapping reverts do not cascade. A change with a key reverts only the
    occurrences that key, as the journal records it, claims at `new`; a key
-   that claims none counts as `new` missing. If a file no longer contains the recorded
-   `new` token, it was edited since the bump — or another run bumped past it,
-   since a lock only serializes the runs that take it: report which file
-   diverged and abort without writing anything, rather than putting an older
-   version back over newer work. For a `pending` entry, a file that holds every
-   `old` token and not every `new` one was never written (or was put back), so
-   it is left alone; one that holds all of both, or all of neither, is refused
-   (see [section 8.7](#87-crash-safety-all-or-nothing-across-files)).
+   that claims none counts as `new` missing. A change with recorded occurrences
+   reverts only those (`narrowReverts`), and one whose file holds another number
+   of `new` tokens than the bump left is refused. If a file no longer contains
+   the recorded `new` token, it was edited since the bump — or another run
+   bumped past it, since a lock only serializes the runs that take it: report
+   which file diverged and abort without writing anything, rather than putting
+   an older version back over newer work. For a `pending` entry, a file that
+   holds every `old` token and not every `new` one was never written (or was
+   put back), so it is left alone; one that holds all of both, or all of
+   neither, is refused (see
+   [section 8.7](#87-crash-safety-all-or-nothing-across-files)).
 6. Render the config with each `(path, new)` entry set back to its `old`
    version (the bump's self-update in reverse), unless a `pending` entry found
    it at the `old` versions already, in which case it is not rewritten. An
@@ -1083,7 +1101,11 @@ changes:
   The run's write replaced every `old` token, so a written file cannot still
   hold that smallest `old` version. A file the run never reached cannot hold
   that largest `new` version unless it already held it as text of its own,
-  and reverting that would rewrite text the bump never owned.
+  and reverting that would rewrite text the bump never owned. Since
+  [section 8.8](#88-keeping-track-of-what-a-bump-wrote) that last case is
+  settled rather than refused: the entry records how many `new` tokens the bump
+  leaves, and an unreached file holds fewer of the largest, which therefore
+  counts as missing. Only an entry without that record is still refused for it.
 
 The config is checked the same way, as a whole: every change listed at its
 `new` version means the run wrote the config, so it is reverted; every change
@@ -1131,6 +1153,58 @@ the next `undo` writes nothing and only pops the entry.
   anyway.
 - **`--file` mode** writes a single file, which `files.WriteAtomic` already
   makes all or nothing, and keeps no journal.
+
+### 8.8 Keeping track of what a bump wrote
+
+A bump and its undo name an occurrence by its version and, where there is one,
+its key. A bump changes the version, so what was enough to find an occurrence
+may not be enough to find it again. Three bumps used to lose track that way,
+each with exit `0`:
+
+- **Two entries reach one version.** `--major` takes `1.2.3` and `1.9.0` both
+  to `2.0.0`. Without keys, the config then listed one path and version twice,
+  which `Validate` refuses, so no command ran in the project again, `undo`
+  included. With one key, or with one text key that ends in the other, the
+  config loaded, but the next bump found two entries claiming one occurrence.
+- **A bump changes a key's text.** A text key is matched against the file's
+  bytes, so `key = "1.2.3 -> "` beside an entry that bumps `1.2.3` matched
+  nothing once it had.
+- **The file already held the new version.** Bumping `app 1.2.3` beside
+  `needs lib 1.2.4` leaves two `1.2.4`s, and undo reverted both.
+
+`planReversal` (`internal/cli/reversal.go`) checks each file as the bump will
+leave it, in planning, so a refusal writes nothing and `--dry-run` gives it too.
+It runs only in config mode, since `--file` leaves no config and no journal.
+
+**The first two are refused** (exit `1`, as for two entries that claim one
+occurrence already). Merging the two entries into one would keep the config
+loading, but the next bump could never part them again, and no undo could say
+which of them to restore. Two keys that name different occurrences are the way
+through, and stay allowed: a Helm chart's `version` and `appVersion` reach one
+version all the time.
+
+**The third goes ahead**, and the journal records which occurrences it wrote.
+Refusing it would block ordinary bumps, such as one of a README that already
+says what is new in `1.2.4`. The record is positions among the occurrences undo
+would find, found the way undo finds them (`files.Places`), with their number.
+Byte offsets would be simpler, but any edit above them would move them, and undo
+accepts a file edited elsewhere. A file that holds another number of occurrences
+by then is refused, since the positions no longer say which is which. They are
+recorded for all of a file's entries or none, because a version can match one
+occurrence through two entries (a pin of `1.2.4-rc.1` and one of `1.2.4` in
+`app-1.2.4-rc.1.zip`), and the one without positions would take what the other
+leaves out.
+
+Most files need none of this. A JSON, TOML, or YAML file whose entries all have
+keys is skipped, since a path names one value whatever version it holds and a
+bump never rewrites a key. Any other file is located again only when two of its
+entries reach one version or it held a new version beforehand. Without the first
+rule, bumping a lock file with 4,000 keyed entries took nearly twice as long.
+
+What this does not change is that an entry without a key means every occurrence
+of its version. The bump after the one above moves `needs lib 1.2.4` along with
+the project, and an occurrence added by hand after an ordinary bump is reverted
+with the rest. A key is what says otherwise.
 
 ## 9. Version Detection Strategy
 
@@ -1982,6 +2056,14 @@ most likely to surprise is an image tag in a Kubernetes manifest, fixed with
   `config: files[<i>] (key <key>) and files[<j>] (no key) both claim the
   <version> on line <n> of <path>; remove one, or give each a key that names
   its own occurrence` and exit `1` in planning, with nothing written.
+- Two entries a bump takes to one version that their keys do not tell apart
+  (see [section 8.8](#88-keeping-track-of-what-a-bump-wrote)): report
+  `config: a <bump> takes files[<i>] (no key) and files[<j>] (no key) both to
+  <version> in <path>, where no later run could tell them apart; ...` and exit
+  `1` in planning, `--dry-run` included, with nothing written. A bump that
+  changes the text a key matches is refused the same way: `config: a <bump>
+  changes the text files[<i>] (key "<key>") finds its version by in <path>, so
+  no later run could find it; ...`.
 - A rewrite that the phase-1 decode does not confirm (a JSON, TOML, or YAML
   value changed that was not planned, or a planned one that did not change):
   report `<path>: files: the rewrite would change <key>, which was not planned`
@@ -2011,7 +2093,11 @@ most likely to surprise is an image tag in a Kubernetes manifest, fixed with
   message and exit `0` — it is not an error.
 - Undo conflict (a file edited since the bump — or bumped past by another run —
   no longer holds the recorded `new` token): report which file diverged, write
-  nothing, and exit `1` (generic error).
+  nothing, and exit `1` (generic error). Where the journal records occurrences,
+  so is a file holding another number of them: `<path>: holds <new> in <n>
+  place(s), and the last bump left it in <m>, so which of them it wrote cannot
+  be told; ...`. Recorded occurrences that could name nothing are refused as
+  `the journal records occurrences it cannot use: ...`.
 - Undo of a change the config does not list (the config was edited since the
   bump, or the state file names a path of its own): report
   `<path>: not listed in <config> at <new>, the version the last bump recorded
@@ -2239,8 +2325,15 @@ incrmit/
   key after the config changed, `--file --key`, and `preview`'s `KEY` column.
   `internal/discovery/keys_test.go` covers the manifest table and one entry per
   candidate, and `internal/config/key_test.go` validation.
-- Fuzz targets over the parsers, the rewriter, discovery's scan, and the
-  terminal escaping (§12.1).
+- Keeping track (`internal/cli/reversal_test.go`): each pair of entries a bump
+  takes to one version is refused with every file unchanged, and goes through
+  with keys; a key whose text the bump changes is refused; undo restores a file
+  that already held the new version, in text, under a text key, and in JSON,
+  after the file was edited elsewhere, and after a crash at each write; it
+  refuses one that gained or lost an occurrence, and positions that name
+  nothing; and an ordinary bump's journal records none.
+- Fuzz targets over the parsers, the rewriter, the round trip of a bump and its
+  undo, discovery's scan, and the terminal escaping (§12.1).
 
 ### 12.1 Fuzzing
 
@@ -2287,6 +2380,12 @@ What each target proves:
   each token in the input), and a rewrite never leaves behind a version the file
   did not have and the pins did not ask for — with one weld allowed, because the
   rewriter cannot prevent it (below).
+- `cli.FuzzBumpUndo` — for any text, and any of the versions in it listed with
+  or without a key, a bump is refused or leaves a config the next bump accepts
+  and an undo that restores every byte (§8.8). It plans in memory, since the
+  writes are covered elsewhere and each one syncs to disk. Its first run found
+  the key whose text the bump changes, within a second; the input is kept as
+  `internal/cli/testdata/fuzz/FuzzBumpUndo/key_holds_a_bumped_version`.
 - `cli.FuzzParseSize` / `cli.FuzzFormatSize` — `--max-file-size` comes off the
   command line, so anything a shell can pass must come back as an error rather
   than a panic or a silently wrong limit; and every size the tool *prints*

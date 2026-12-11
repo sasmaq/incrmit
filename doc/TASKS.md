@@ -393,7 +393,7 @@ completed.
       correctly (`incrmit version` shows the intended `1.0.0`). Stamping is
       verified working (`-ldflags` override honored, and an unstamped `go build`
       falls back to the same source default); the value is `0.1.13` until the
-      version is bumped to `1.0.0` in Milestone 48.
+      version is bumped to `1.0.0` in Milestone 49.
 - [x] Run `go mod tidy` and verify `go.mod`/`go.sum` are unchanged (no stray or
       missing dependencies); confirm the Go version pin is intentional. Tidy is
       a no-op and there is one dependency (`github.com/BurntSushi/toml v1.6.0`).
@@ -1743,7 +1743,7 @@ it had found a config with nothing to keep.
       (`ignore` and `files`). That accepts every config incrmit has written
       and every hand-written one, and rejects a Markdown file, a JSON
       manifest, or a `pyproject.toml`. Keep the list of known keys next to
-      `config.Config` so Milestone 43's `[git]` table extends it in one place.
+      `config.Config` so Milestone 44's `[git]` table extends it in one place.
       Empty means nothing but whitespace. Known keys are checked with the TOML
       decoder's `MetaData.Undecoded`, so the fields of `Config` and `FileEntry`
       are the list, at every depth: `files.owner` is refused as well as
@@ -2927,7 +2927,161 @@ leave the file behind, but the next clean run removes it.
       `config.LockFileName` no longer says the file is kept. The `CHANGELOG.md`
       entry opens a new `[Unreleased]` section.
 
-## Milestone 43 — Release Tagging Helper (the `tag` command)
+## Milestone 43 — Bug Fixes and Hardening
+
+A review of the whole project read every source file and tried each suspicion
+against a built binary. Two of its findings could leave a project with no way
+forward or back and were fixed at once (`doc/DEVELOPMENT.md` §8.8,
+`CHANGELOG.md`): a bump that took two entries to one version, and an undo that
+reverted text its bump never wrote. This milestone is the rest, most serious
+first. Every item was reproduced on 0.3.15 unless it says otherwise. The tests,
+`go vet`, `golangci-lint`, and `govulncheck` all pass, so none of them catches
+any of it.
+
+- [ ] Stop `discover` from listing other projects' versions. In a tree with a
+      `package.json`, a `package-lock.json`, a `go.mod`, and a
+      `requirements.txt`, `discover` and then `incrmit` took `left-pad` from
+      `1.3.0` to `1.3.1` in the lock file, leaving its `resolved` URL and
+      `integrity` hash at `1.3.0`, `toml v1.6.0` to `v1.6.1` in `go.mod`, the
+      `go 1.27.0` line to `1.27.1`, and `requests==2.31.0` to `2.31.1`, all with
+      exit `0`. `projectKeys` covers manifests but not the files beside them.
+      Recommend a second table next to it of files that hold only other
+      projects' versions, which get no entry and are listed by the dry run as
+      skipped with the reason: `go.mod`, `go.sum`, `requirements*.txt`,
+      `yarn.lock`, `pnpm-lock.yaml`, `poetry.lock`, `uv.lock`, `composer.lock`,
+      and `Gemfile.lock`. A config that lists one by hand still bumps it. Two
+      need a decision, because they also hold the project's own version:
+      `package-lock.json` and `npm-shrinkwrap.json`, at `version` and
+      `packages."".version`, which can simply join `projectKeys`; and
+      `Cargo.lock`, whose `[[package]]` for the project `cargo build --locked`
+      wants in step with `Cargo.toml`. Cover each file end to end, and
+      regenerating a config that already lists one.
+- [ ] Bound what one file can cost `discover`, which is meant for trees the user
+      does not own (§9.5). Memory grows with the square of the file's size: a
+      56 KB TOML file, one 40,000-character key holding an array of 8,000
+      numbers, took 987 MB, and the same shape in JSON and YAML about 340 MB
+      each, doubling the file quadrupling the cost. The cap on a scanned file is
+      32 MiB. Nesting does the same: a 40 KB TOML file nested 20,000 deep took
+      4.3 s and 1.1 GB, of which the decoder took 19 ms. `Located.index`
+      (`internal/files/key.go`) renders the full path of every value as a string
+      and keeps it, so the cost is values times path length. `probe.agrees` and
+      the `flatten*` functions behind `Rewrite` render paths the same way, so
+      fixing the index alone is not enough. Recommend identifying a value by its
+      parent's number and its last step, as `yamlShape` already does to avoid
+      exactly this, and rendering a path only to print it. Test with a ratio
+      (four times the input, well under sixteen times the allocation), not a
+      time limit.
+- [ ] Refuse TOML nested too deeply before decoding it. A 6 MB file of
+      `a = [[[...]]]`, 3 million deep, overflows the goroutine stack inside
+      `BurntSushi/toml`, which is fatal and cannot be recovered, so `discover`
+      dies with a stack trace. `encoding/json` and the YAML decoder both stop at
+      10,000 levels; the TOML decoder has no limit. Recommend a scan ahead of
+      `decodeTOML` that counts open brackets and returns a `*ParseError` past
+      10,000, so `discover` falls back to text as for any file that does not
+      parse. Decide how it treats brackets inside strings and comments: counting
+      them is simpler and can only refuse a file nobody writes. The config, the
+      journal, and the `--output` file go through the same decoder with a 16 MiB
+      cap and need the same check.
+- [ ] Make `--file` and config bumps of one file exclude each other. The lock
+      goes beside the config, or beside the file in `--file` mode
+      (`projectDir`), so with `sub/VERSION` listed in `incrmit.toml`, a bump and
+      `incrmit --file sub/VERSION` lock different directories. Sixty pairs run
+      together with `--wait` reported 118 successful bumps and moved the version
+      60 times. The other two failed with `writing sub/VERSION: file does not
+      exist`. Nothing else was removing files, so the likely cause is
+      `sweepTemps`: it clears the targets' directories on the strength of a lock
+      that covers only the config's, and took the other run's temp file before
+      its rename. Two configs that list one file have the same gap, from reading
+      the code. Recommend locking every directory a run writes in, in sorted
+      order, and with `--wait` releasing them all before trying again, so two
+      runs cannot deadlock. The alternative, reading each target again just
+      before the first write and refusing if it changed, narrows the gap without
+      closing it, but also catches an editor. Until it is fixed,
+      `incrmit help bump`, `doc/USAGE.md`, and the man page promise more than
+      the lock gives ("two runs can never erase each other's bump").
+- [ ] Make the README's tarball steps work. They end in
+      `sudo install -m 0755 incrmit /usr/local/bin/`, but `make dist-archives`
+      packs the binary as `incrmit-X.Y.Z-linux-amd64`, so `install` fails with
+      `No such file or directory`. Recommend fixing the archives rather than the
+      README: name the binary `incrmit` (`incrmit.exe` in the zips) inside them,
+      which is what people expect and what a package manager wants. Add a check
+      to the release workflow that extracts each archive and finds it.
+- [ ] Keep the suffix of an image tag or a URL that starts with the version.
+      `FROM node:20.1.0-alpine` bumps to `node:20.1.1`, and
+      `https://x.io/dl/1.2.3-linux-amd64.tar.gz` to `https://x.io/dl/1.2.4`,
+      because `suffixBelongs` (`internal/version/scan.go`) cuts a token back to
+      its core only after a hyphen-joined word (§9.2). Recommend the same cut
+      after `:` or `/` that follows a word character. The cost is the one §9.2
+      already accepts for filenames: a real prerelease in such a place
+      (`app:1.2.4-rc.1`) is found by its core when nothing pins it, and whole
+      when the config does. `version: 1.2.3-rc.1` and `version:1.2.3-rc.1` in a
+      text file must be told apart or both decided on. Extend `FuzzFindTokens`
+      and §9.2, and say what happens to an existing config that pins
+      `20.1.0-alpine`.
+- [ ] Refuse one file listed under two paths. `V.txt` and its absolute path, or
+      `V.txt` and `v.txt` on a case-insensitive file system, are grouped as two
+      files (`readGroups` goes by path), so each write starts from the original
+      bytes and the second undoes the first: with `1.2.3` and `2.0.0` the file
+      ended at `1.2.3` and `2.0.1`, the config at `1.2.4` and `2.0.1`, and the
+      exit code was `0`. `Validate` also compares paths as written, so
+      `./V.txt` beside `V.txt` escapes its duplicate and one-parser checks.
+      Recommend comparing targets in `Validate` with `os.SameFile` on `Lstat`,
+      and naming both entries. Two hard links to one file are the exception:
+      `doc/USAGE.md` tells users to list every name, so files with more than one
+      link must still be allowed, as must a symbolic link beside its target.
+- [ ] Treat an empty `--file` as a usage error. `incrmit --file "$UNSET"` bumps
+      every file in the config, because an empty value reads as no flag. `--key`
+      already tells the two apart (`keyVar`); do the same for `--file`, and for
+      `--config`, whose empty value silently means `incrmit.toml`, in every
+      command that takes them.
+- [ ] Follow a symbolic link given as `discover --path`. `--path link` reports
+      `no version-bearing files found under link` and exits `3`, while
+      `--path link/` works, because `filepath.WalkDir` does not follow a root
+      that is a link. `resolveDir` already resolves it for the recorded paths.
+      Recommend walking the resolved root and keeping the name the user gave in
+      messages. Links found inside the tree stay unfollowed.
+- [ ] Keep going past a folder `discover` cannot read. One unreadable directory
+      fails the whole scan with `open secret: permission denied` and exit `1`,
+      although an unreadable file is skipped (`detect`). Recommend a warning
+      naming the folder, then skipping it. An unreadable root is still an error.
+- [ ] Read a component flag's value, not just its presence. On `1.2.4-rc.1`,
+      `--minor=false --pre rc` gives `1.2.5-rc.1` where `--pre rc` gives
+      `1.2.4-rc.2`, and `--release --major=false` is refused, because
+      `parseBumpFlags` sets `componentSet` for any flag named. A script that
+      passes `--minor="$MINOR"` meets this. Do it together with the
+      `--patch=false` item in Milestone 46, which is the same code.
+- [ ] Line up `preview`'s columns for names that are not ASCII. `renderPreview`
+      pads by bytes, so `café/VERSION` is one column short and
+      `日本語/VERSION` three. Counting characters fixes the first; the second
+      also needs the width of East Asian characters, which the standard library
+      does not have. Decide whether that is worth a small table or a dependency,
+      or is documented as a limit.
+- [ ] Add a `LICENSE` file. `packaging/nfpm.yaml` declares MIT, but the
+      repository has no license text, so nobody has been given the right to use
+      it, and MIT asks for its notice to travel with copies. Ship it in the
+      archives and packages too, with the notices the dependencies compiled into
+      the binary require (`BurntSushi/toml`, `go.yaml.in/yaml/v3`, and
+      `golang.org/x/sys`).
+- [ ] Test on macOS and Windows in CI. Every job in `ci.yml` runs on
+      `ubuntu-latest`, and the release's macOS job only builds packages, so the
+      Windows and macOS binaries ship untested. Windows matters most: its lock
+      is separate code (`lock_windows.go`) that Milestone 42 could compile but
+      not run. Add both to the Build & Test matrix and expect some tests to need
+      a skip for what Windows lacks.
+- [ ] Check the tag before the release workflow uses it. `release.yml` puts
+      `${{ steps.version.outputs.version }}` straight into three shell
+      commands, and the Makefile expands `$(VERSION)` unquoted in its recipes,
+      in jobs that can write to the repository. `v1$(id)` is a tag name git
+      accepts. Only someone who can push a tag can use this, so it is hardening
+      rather than a hole (found by reading; the workflow was not run). Recommend
+      refusing a tag that is not `vMAJOR.MINOR.PATCH` with an optional
+      prerelease in the `Resolve version from tag` step, and passing the value
+      through `env:` afterward.
+- [ ] Document each change where the behavior it fixes is described, add
+      `CHANGELOG.md` entries, run `make check`, and record coverage before and
+      after.
+
+## Milestone 44 — Release Tagging Helper (the `tag` command)
 
 The name reads as "increment + commit", but there is no git integration at all:
 no tag, no push. `incrmit tag` closes the gap the way `npm version` does, by
@@ -3206,7 +3360,7 @@ can hang a CI run. Bump stays git-free exactly as it is today.
       `govulncheck` gate from Milestone 26 still passes with the `x/term` tree
       in `go.sum`.
 
-## Milestone 44 — Conventional-Commit Bump Inference (`--auto`)
+## Milestone 45 — Conventional-Commit Bump Inference (`--auto`)
 
 Reading the commits since the last tag and inferring the bump component turns
 `discover` + language-agnostic + single-binary from a narrow story into a real
@@ -3233,13 +3387,13 @@ never writes to the repository.
       config's directory), and exit `1` naming the first one that does not.
 - [ ] Decide how to find the last release tag. Recommend
       `git for-each-ref --merged=HEAD --format=%(refname) refs/tags/v*` (with
-      the config's `[git] tag_prefix` from Milestone 43, default `v`), keeping
+      the config's `[git] tag_prefix` from Milestone 44, default `v`), keeping
       the names whose remainder after the prefix parses as a version and taking
       the highest by `version.Compare`. Prefer it over
       `git describe --tags --abbrev=0`, which reports a repository with no tag
       only as an error message that would have to be parsed and changes with
       the locale; `for-each-ref` prints nothing instead. The prefix passed
-      Milestone 43's ref-name rules, which refuse `*`, `?`, and `[`, so it goes
+      Milestone 44's ref-name rules, which refuse `*`, `?`, and `[`, so it goes
       into the pattern as it is. Decide too whether a prerelease tag counts as
       the last release: recommend not, so the commits since the last stable
       release decide the component. Record the decisions and the reasons.
@@ -3271,7 +3425,7 @@ never writes to the repository.
       parser: each rule, the highest-wins precedence, the `!` and trailer forms
       of a breaking change, CRLF line endings, empty input, and records split
       on NUL with the newline git adds between them. Through `cli.Main`, use
-      Milestone 43's `gittest` repositories: no tag (the whole history read),
+      Milestone 44's `gittest` repositories: no tag (the whole history read),
       the highest of several version tags, a tag on a branch not merged into
       `HEAD` ignored, a tag with the prefix but no version ignored, a
       prerelease tag per the decision above, no conforming commits, the
@@ -3292,7 +3446,7 @@ never writes to the repository.
       token that reaches every repository its owner can. Add a `CHANGELOG.md`
       entry under `Added`.
 
-## Milestone 45 — Code and Repository Hygiene
+## Milestone 46 — Code and Repository Hygiene
 
 Small cleanups worth doing before v1.0.0 freezes the surface.
 
@@ -3319,7 +3473,7 @@ Small cleanups worth doing before v1.0.0 freezes the surface.
       build artifact or stray file appears at the repo root, so the tree stays
       clean without relying on remembering.
 
-## Milestone 46 — Shell Completion (bash, zsh, fish)
+## Milestone 47 — Shell Completion (bash, zsh, fish)
 
 incrmit has a handful of commands and a fixed set of flags, so tab completion
 is one small hand-written script per shell rather than one generated by a CLI
@@ -3348,7 +3502,7 @@ installed by every package.
       after `--config`, `--file`, and `--output`, preferring `*.toml` for
       `--config`; a directory after `--path`; `alpha`, `beta`, and `rc` after
       `--pre`, as suggestions only, since any identifier is accepted; nothing
-      after `--max-file-size`. Add `tag` and `--auto` when Milestones 43 and 44
+      after `--max-file-size`. Add `tag` and `--auto` when Milestones 44 and 45
       land; the drift test below fails until every script has them. Target
       bash 4.2 or later, which current bash-completion releases require; the
       3.2 that macOS ships as `/bin/bash` is out of scope.
@@ -3366,7 +3520,7 @@ installed by every package.
       byte for byte, which catches a script edited to hold a character the
       writer would escape.
 - [ ] Keep the scripts in step with the flags. Add a test that reads the
-      commands from the overview (or from Milestone 47's command table, if it
+      commands from the overview (or from Milestone 48's command table, if it
       has landed) and each command's flags from its flag block in
       `internal/cli/help.go` (`bumpFlags`, `discoverFlags`, and the rest), and
       fails when a script leaves one out or offers a `--flag` the help does not
@@ -3411,7 +3565,7 @@ installed by every package.
       `incrmit completion fish > ~/.config/fish/completions/incrmit.fish`.
       Add a `CHANGELOG.md` entry under `Added`.
 
-## Milestone 47 — Suggest the Nearest Command
+## Milestone 48 — Suggest the Nearest Command
 
 A mistyped command (`incrmit discvoer`, `incrmit prevew`) exits `2` with
 `unknown command` and a pointer to `incrmit help`, which leaves the user to
@@ -3424,7 +3578,7 @@ nobody asked to revert.
 
 - [ ] Keep the command names in one place. `cli.Main` and `runHelp` each
       switch over them today, and the suggester needs the same list, as does
-      Milestone 46's drift test. Recommend one table of commands in overview
+      Milestone 47's drift test. Recommend one table of commands in overview
       order (name, run function, help text) that `cli.Main`, `runHelp`, and
       the suggester all read, so a command cannot be added to one and missed
       by another. `bump` is in the table for `incrmit help bump` but has no
@@ -3490,7 +3644,7 @@ nobody asked to revert.
       decision never to run a guess in `doc/DEVELOPMENT.md` §7; and add a
       `CHANGELOG.md` entry under `Added`.
 
-## Milestone 48 — v1.0.0 Release: Publish
+## Milestone 49 — v1.0.0 Release: Publish
 
 - [ ] Bump the tool version to `1.0.0` across all tracked files (run `incrmit`
       on its own `incrmit.toml`) and confirm `README.md` "Version" and
@@ -3505,7 +3659,7 @@ nobody asked to revert.
 - [ ] Post-release verification: `go install github.com/sasmaq/incrmit@v1.0.0`
       resolves, and each published artifact installs and reports `1.0.0`.
 
-## Milestone 49 — apt / dnf Repo via GitHub Pages
+## Milestone 50 — apt / dnf Repo via GitHub Pages
 
 Host signed apt and dnf repositories on GitHub Pages so users can
 `apt install incrmit` / `dnf install incrmit` after adding the repo once.

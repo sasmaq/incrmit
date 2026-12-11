@@ -336,6 +336,11 @@ A key its parser cannot read
 .Pq empty, holding a line break, or not a path in a JSON, TOML, or YAML file
 is a config error, as are two entries that would rewrite one occurrence
 (exit 1).
+So are two entries of one file that a bump takes to the same version, as
+.Fl -major
+takes 1.2.3 and 1.9.0 both to 2.0.0, unless each has a key that tells it from
+the other, and a text key that holds a version the bump moves: no later run
+could find them again, so the bump is refused with nothing written.
 An entry with a key and no
 .Sy version
 starts from the version the key names.
@@ -472,6 +477,8 @@ copied or moved undoes its own files.
 Every recorded file must still be listed in the config at the version the bump
 wrote; otherwise the undo is refused and nothing is written.
 A file edited since the bump is left untouched and the undo is refused.
+A version the file held before the bump wrote the same one elsewhere is left
+alone.
 Repeated undos walk back through successive bumps.
 A bump that failed and could not put its files back, or was killed partway,
 leaves its entry marked unfinished; undo then reverts the files it reached and
@@ -695,6 +702,8 @@ read as text.
 It records the entry's key too, and
 .Cm undo
 reverts the occurrences that key names, whatever the config says by then.
+For a file that already held the new version, it records which occurrences the
+bump wrote.
 It is local, tool-maintained working state and is not meant to be committed
 .Pq add it to Pa .gitignore .
 A bump reads it before writing anything, so one that cannot be read stops the

@@ -243,6 +243,13 @@ func runBump(args []string, stdout, stderr io.Writer) int {
 		}
 		return code
 	}
+	// Only config mode has a config and a journal for the bump to leave in a
+	// state no later run could use.
+	if cfgPath != "" {
+		if code := planReversal(groups, label, stderr); code != ExitOK {
+			return code
+		}
+	}
 
 	writes := make([]fileWrite, 0, len(groups)+1)
 	for _, g := range groups {
@@ -307,7 +314,9 @@ func runBump(args []string, stdout, stderr io.Writer) int {
 // ("" when the extension decides), which the config rewrite carries through.
 // An entry with a key also holds it, read by the file's parser, and the
 // occurrences it claims (files.Located.Claim); the config rewrite and the
-// journal record the key as written.
+// journal record the key as written. occurrences and of are what the journal
+// records of which occurrences the bump writes, when it needs to
+// (planReversal).
 type entryPlan struct {
 	oldVer    version.Version
 	newVer    version.Version
@@ -315,11 +324,22 @@ type entryPlan struct {
 	key       *files.Key
 	at        []int
 	index     int // the entry's index in the config's files, or -1 for --file
+
+	occurrences []int
+	of          int
 }
 
 // replacement is the files.Replacement e asks of its file.
 func (e entryPlan) replacement() files.Replacement {
 	return files.Replacement{Old: e.oldVer, New: e.newVer, Keyed: e.key != nil, At: e.at}
+}
+
+// name says which config entry e is, for a message about two that clash.
+func (e entryPlan) name() string {
+	if e.key == nil {
+		return fmt.Sprintf("files[%d] (no key)", e.index)
+	}
+	return fmt.Sprintf("files[%d] (key %s)", e.index, e.key)
 }
 
 // rawKey returns e's key as written, or nil when it has none.
@@ -532,14 +552,8 @@ func checkClaims(g fileGroup, stderr io.Writer) int {
 	if !overlap {
 		return ExitOK
 	}
-	entry := func(e entryPlan) string {
-		if e.key == nil {
-			return fmt.Sprintf("files[%d] (no key)", e.index)
-		}
-		return fmt.Sprintf("files[%d] (key %s)", e.index, e.key)
-	}
 	fprintf(stderr, "incrmit: config: %s and %s both claim the %s on line %d of %s; remove one, or give each a key that names its own occurrence\n",
-		entry(g.entries[i]), entry(g.entries[j]), c.Version, files.LineOf(g.data, c.Start), displayName(g.display))
+		g.entries[i].name(), g.entries[j].name(), c.Version, files.LineOf(g.data, c.Start), displayName(g.display))
 	return ExitError
 }
 
@@ -1074,21 +1088,7 @@ func excludeOutput(results []discovery.Result, output string) []discovery.Result
 // was none. On failure it reports to stderr and returns a non-OK exit code,
 // with nothing written.
 func startEntry(statePath string, h *history.History, groups []fileGroup, stderr io.Writer) (func() error, int) {
-	entry := history.Entry{Timestamp: time.Now().UTC(), Status: history.StatusPending}
-	for _, g := range groups {
-		for _, e := range g.entries {
-			change := history.Change{
-				Path:   g.display,
-				Old:    e.oldVer.String(),
-				New:    e.newVer.String(),
-				Parser: string(g.parser),
-			}
-			if e.key != nil {
-				change.Key = e.key.Raw()
-			}
-			entry.Changes = append(entry.Changes, change)
-		}
-	}
+	entry := history.Entry{Timestamp: time.Now().UTC(), Status: history.StatusPending, Changes: plannedChanges(groups)}
 
 	_, statErr := os.Lstat(statePath)
 	existed := !errors.Is(statErr, fs.ErrNotExist)
@@ -1105,6 +1105,29 @@ func startEntry(statePath string, h *history.History, groups []fileGroup, stderr
 		}
 		return saveJournal(statePath, h)
 	}, ExitOK
+}
+
+// plannedChanges returns what the journal records of a planned bump: one change
+// per entry, in the order they are planned.
+func plannedChanges(groups []fileGroup) []history.Change {
+	var changes []history.Change
+	for _, g := range groups {
+		for _, e := range g.entries {
+			change := history.Change{
+				Path:        g.display,
+				Old:         e.oldVer.String(),
+				New:         e.newVer.String(),
+				Parser:      string(g.parser),
+				Occurrences: e.occurrences,
+				Of:          e.of,
+			}
+			if e.key != nil {
+				change.Key = e.key.Raw()
+			}
+			changes = append(changes, change)
+		}
+	}
+	return changes
 }
 
 type undoOptions struct {
@@ -1364,7 +1387,8 @@ type revertGroup struct {
 // refused, as is a parser this version does not know or two for one file. A
 // change the journal records a key for reverts only the occurrences that key
 // names, as the bump rewrote only those; a key that no longer names the
-// version the bump wrote counts as that version missing.
+// version the bump wrote counts as that version missing. A change the journal
+// records positions for reverts only the occurrences at them (narrowReverts).
 func planReverts(entry history.Entry, baseDir string, stderr io.Writer) ([]revertGroup, int) {
 	var groups []revertGroup
 	index := make(map[string]int, len(entry.Changes))
@@ -1439,6 +1463,11 @@ func planReverts(entry history.Entry, baseDir string, stderr io.Writer) ([]rever
 			}
 			forward = append(forward, r)
 		}
+		miscount, err := narrowReverts(g.data, loc, g.changes, back)
+		if err != nil {
+			fprintf(stderr, "incrmit: %s: %v (refusing to undo)\n", displayName(g.display), err)
+			return nil, ExitError
+		}
 		updated, newCounts, err := files.Rewrite(g.parser, g.data, loc.Candidates, back)
 		if err != nil {
 			fprintf(stderr, "incrmit: %s: %v (refusing to undo)\n", displayName(g.display), err)
@@ -1448,6 +1477,10 @@ func planReverts(entry history.Entry, baseDir string, stderr io.Writer) ([]rever
 		missingNew := firstMissing(back, newCounts)
 
 		if !entry.Pending() {
+			if miscount != nil {
+				fprintf(stderr, "incrmit: %s: %v; the file was changed since (refusing to undo)\n", displayName(g.display), miscount)
+				return nil, ExitError
+			}
 			if missingNew != nil {
 				fprintf(stderr, "incrmit: %s: expected version %s from the last bump is no longer present; the file was changed since (refusing to undo)\n", displayName(g.display), missingNew.Old)
 				return nil, ExitError

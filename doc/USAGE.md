@@ -357,6 +357,16 @@ value; that one is found while planning, since it takes the file to tell:
 incrmit: config: files[0] (key version) and files[1] (no key) both claim the 1.2.3 on line 2 of package.json; remove one, or give each a key that names its own occurrence
 ```
 
+Two entries of one file must also stay apart after the bump. A major bump takes
+`1.2.3` and `1.9.0` both to `2.0.0`, and once they hold one version only their
+keys can tell them apart. Without a key on each, the bump is refused with exit
+`1` and nothing written, and so is one that changes the text a key matches,
+such as `key = "1.2.3 -> "` beside an entry that bumps `1.2.3`:
+
+```text
+incrmit: config: a major bump takes files[0] (no key) and files[1] (no key) both to 2.0.0 in README.md, where no later run could tell them apart; remove one, or give each a key that names its own occurrence
+```
+
 Since a key is read by the entry's parser, it changes meaning when the parser
 does, through `parser` or `discover`'s fallback to text. That fails rather than
 rewrite another occurrence: a path read as text names nothing, since a version
@@ -1027,6 +1037,15 @@ A few details worth knowing:
   This covers a second `incrmit` that bumped past the recorded version as well
   as an edit of your own, so an older version is never written back over newer
   work.
+- **Undo reverts only what the bump wrote.** If a file already held the new
+  version somewhere else, such as `needs lib 1.2.4` beside the `app 1.2.3` being
+  bumped, the state file records which occurrences of `1.2.4` the bump wrote,
+  and `undo` leaves the others alone. They are counted from the top of the
+  file, so editing other lines is fine, but if the file holds more or fewer of
+  them than the bump left, `undo` refuses it as changed. The next bump is
+  another matter: an entry without a key moves every occurrence of its version,
+  so `needs lib 1.2.4` would move with the project then. A
+  [`key`](#which-occurrence-key) keeps the two apart for good.
 - **Undo acts on the project it is given.** The state file records each path
   as `incrmit.toml` lists it, and `undo` resolves it against the config it is
   pointed at (`-c`, or `incrmit.toml` in the current directory), so it works

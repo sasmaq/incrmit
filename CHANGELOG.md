@@ -5,6 +5,32 @@ All notable changes to `incrmit` are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Fixed
+
+- A bump that takes two versions in one file to the same number no longer
+  leaves a project `incrmit` cannot use. With a README holding `1.2.3` and
+  `1.9.0`, both listed by `discover`, `incrmit --major` took both to `2.0.0`,
+  wrote two identical entries, and exited `0`. Every later command then failed
+  with `duplicate path "README.md" with version "2.0.0"`, `undo` included. Now
+  the bump is refused with exit `1` and nothing written, `--dry-run` included,
+  naming the two entries. Remove one, or give each a `key`. A config an earlier
+  version left this way still has to be repaired by hand: delete one of the two
+  entries.
+- A bump that would change the text an entry's own `key` matches is refused the
+  same way. With `key = "1.2.3 -> "` beside an entry that bumps `1.2.3`, the
+  bump exited `0`, and neither the next bump nor `undo` could find the keyed
+  version again.
+- `undo` no longer changes text the bump never wrote. With `app 1.2.3` listed
+  and `needs lib 1.2.4` in the same file, a patch bump and its `undo` left
+  `needs lib 1.2.3`, because `undo` reverted every `1.2.4` it found. The state
+  file now records which occurrences the bump wrote whenever the file already
+  held the new version, and `undo` reverts those alone. If the file has gained
+  or lost an occurrence since, `undo` refuses rather than guess. A bump of
+  several such files that was killed partway could also leave a project that
+  neither `undo` nor the next bump would touch; `undo` now finishes it.
+
 ## [0.3.15] - 2026-11-19
 
 ### Changed

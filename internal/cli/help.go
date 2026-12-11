@@ -77,8 +77,10 @@ write an array index as [N] (bin[0].version). A key that names no value
 holding the entry's version, or a path the file has twice, fails with exit 3,
 and so does a YAML key that names an alias, which has no bytes of its own:
 the error names the anchored value to use instead. Two entries that claim one
-occurrence are a config error (exit 1). Either way nothing is written. With
---file, pass the key as --key: incrmit --file package.json --key version.
+occurrence are a config error (exit 1), and so are two that the bump takes to
+one version, as --major does 1.2.3 and 1.9.0, unless each has a key of its own.
+Either way nothing is written. With --file, pass the key as --key:
+incrmit --file package.json --key version.
 `
 
 // concurrencyNote explains the one-writer-per-project rule once, and is

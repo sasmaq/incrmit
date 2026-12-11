@@ -3,6 +3,7 @@ package history
 import (
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -57,6 +58,7 @@ func TestSaveLoadRoundTrip(t *testing.T) {
 		Changes: []Change{
 			{Path: "VERSION", Old: "1.2.3", New: "1.3.0"},
 			{Path: "../shared/notes.md", Old: "2.0.0", New: "2.1.0"},
+			{Path: "README.md", Old: "1.2.3", New: "1.3.0", Parser: "text", Key: "Install ", Occurrences: []int{1, 3}, Of: 3},
 		},
 	}
 	h := &History{}
@@ -80,7 +82,7 @@ func TestSaveLoadRoundTrip(t *testing.T) {
 		t.Fatalf("changes = %d, want %d", len(e.Changes), len(want.Changes))
 	}
 	for i, c := range e.Changes {
-		if c != want.Changes[i] {
+		if !reflect.DeepEqual(c, want.Changes[i]) {
 			t.Errorf("change[%d] = %+v, want %+v", i, c, want.Changes[i])
 		}
 	}
@@ -105,7 +107,7 @@ func TestLoadIgnoresRetiredKeys(t *testing.T) {
 	if !ok || len(e.Changes) != 1 {
 		t.Fatalf("entries = %+v, want one entry with one change", h.Entries)
 	}
-	if want := (Change{Path: "VERSION", Old: "1.2.3", New: "1.3.0"}); e.Changes[0] != want {
+	if want := (Change{Path: "VERSION", Old: "1.2.3", New: "1.3.0"}); !reflect.DeepEqual(e.Changes[0], want) {
 		t.Errorf("change = %+v, want %+v", e.Changes[0], want)
 	}
 
